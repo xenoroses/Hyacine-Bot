@@ -106,7 +106,7 @@ class InfrastructureEngine(commands.Cog):
                 pass
 
             warn_key = (message.channel.id, message.author.id)
-            if (now - self._last_warning_time.get(warn_key, 0.0)) > 3.5:
+            if (now - self._last_warning_time.get(warn_key, 0.0)) > 8.0:
                 self._last_warning_time[warn_key] = now
                 try:
                     report = discord.Embed(
@@ -115,7 +115,7 @@ class InfrastructureEngine(commands.Cog):
                         color=0xE67E22
                     )
                     report.set_footer(text="Hyacine Sentinel Enforcement")
-                    await self._send_embed(message.channel, report, fallback_text=f"{message.author.mention}, action intercepted: **{violation_reason}**")
+                    await self._send_embed(message.channel, report, fallback_text=f"{message.author.mention}, action intercepted: **{violation_reason}**", delete_after=6.0)
                 except Exception:
                     pass
             return True
@@ -140,7 +140,7 @@ class InfrastructureEngine(commands.Cog):
                 pass
 
             warn_key = (message.channel.id, message.author.id)
-            if (now - self._last_warning_time.get(warn_key, 0.0)) > 3.5:
+            if (now - self._last_warning_time.get(warn_key, 0.0)) > 8.0:
                 self._last_warning_time[warn_key] = now
                 try:
                     report = discord.Embed(
@@ -149,7 +149,7 @@ class InfrastructureEngine(commands.Cog):
                         color=0xE67E22
                     )
                     report.set_footer(text="Hyacine Sentinel Enforcement")
-                    await self._send_embed(message.channel, report, fallback_text=f"{message.author.mention}, action intercepted: **{spam_reason}**")
+                    await self._send_embed(message.channel, report, fallback_text=f"{message.author.mention}, action intercepted: **{spam_reason}**", delete_after=6.0)
                 except Exception:
                     pass
             return True
@@ -164,16 +164,16 @@ class InfrastructureEngine(commands.Cog):
     async def _safe_rset(self, key, val):
         await rset_json(self.bot, key, val)
 
-    async def _send_embed(self, dest: Union[discord.abc.Messageable, commands.Context], embed: discord.Embed, ephemeral: bool = False, fallback_text: Optional[str] = None):
+    async def _send_embed(self, dest: Union[discord.abc.Messageable, commands.Context], embed: discord.Embed, ephemeral: bool = False, fallback_text: Optional[str] = None, delete_after: Optional[float] = None):
         """Standardized robust response handler for all engines."""
         send_method = dest.send if hasattr(dest, "send") else dest
         supports_ephemeral = isinstance(dest, (commands.Context, discord.Interaction)) or (hasattr(dest, "interaction") and dest.interaction)
 
         try:
             if supports_ephemeral:
-                await send_method(embed=embed, ephemeral=ephemeral)
+                await send_method(embed=embed, ephemeral=ephemeral, delete_after=delete_after)
             else:
-                await send_method(embed=embed)
+                await send_method(embed=embed, delete_after=delete_after)
         except discord.Forbidden:
             content = fallback_text or embed.description or "Action Processing..."
             header = "⌬ ⟡ **𝒮𝓎𝓈𝓉ℯ𝓂 𝒜𝓊𝒹𝒾𝓉 (𝒫𝓁𝒶𝒾𝓃-𝒯ℯ𝓍𝓉 ℳℴ𝒹ℯ)**\n"
@@ -195,13 +195,12 @@ class InfrastructureEngine(commands.Cog):
             fallback_msg = f"{header}{mention_prefix}```fix\n⌬ {clean_content}\n``` {footer}"
             try:
                 if supports_ephemeral:
-                    await send_method(fallback_msg, ephemeral=ephemeral)
+                    await send_method(fallback_msg, ephemeral=ephemeral, delete_after=delete_after)
                 else:
-                    await send_method(fallback_msg)
+                    await send_method(fallback_msg, delete_after=delete_after)
             except:
                 pass
         except Exception as e:
-            logging.error(f"Sovereign Send Error: {e}")
             pass
 
     async def _check_hierarchy(self, ctx, member):
