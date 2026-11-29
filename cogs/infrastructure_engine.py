@@ -7,6 +7,19 @@ import time
 from typing import Optional, Union
 from redis_utils import rget_json, rset_json
 
+GIF_DOMAINS = (
+    "tenor.com",
+    "giphy.com",
+    "gfycat.com",
+    "gifs.com",
+    "imgur.com",
+)
+
+GIF_EXTENSIONS = (
+    ".gif",
+    ".gifv",
+)
+
 class InfrastructureEngine(commands.Cog):
     """
     Tier B & D: Internal infrastructure systems and advanced forensic mapping.
@@ -17,6 +30,133 @@ class InfrastructureEngine(commands.Cog):
         self._last_user_message_time: dict[tuple[int, int], float] = {}
         self._last_channel_speaker: dict[int, int] = {}
         self._last_warning_time: dict[tuple[int, int], float] = {}
+
+    def _detect_violation(self, message: discord.Message) -> tuple[bool, str]:
+        """Detect unauthorized content (GIFs, media, links, emojis, mass mentions)."""
+        low_content = (message.content or "").lower()
+
+        # 1. Attachments: files, videos, uploaded images, and uploaded GIFs
+        if message.attachments:
+            for att in message.attachments:
+                ct = (att.content_type or "").lower()
+                fn = att.filename.lower()
+                if "gif" in ct or fn.endswith(GIF_EXTENSIONS):
+                    return True, "GIF Animation Intercepted"
+            return True, "Media Payload Intercepted"
+
+        # 2. Stickers
+        if message.stickers:
+            return True, "Sticker Content Intercepted"
+
+        # 3. Embeds: Tenor / Giphy GIF picker, video, or image embeds
+        if message.embeds:
+            for emb in message.embeds:
+                emb_type = (emb.type or "").lower()
+                if emb_type in ("gifv", "image", "video"):
+                    return True, "GIF / Media Embed Intercepted"
+                emb_url = (emb.url or "").lower()
+                if any(dom in emb_url for dom in GIF_DOMAINS) or any(ext in emb_url for ext in GIF_EXTENSIONS):
+                    return True, "GIF Animation Intercepted"
+            return True, "Media / Embed Payload Intercepted"
+
+        # 4. Content links to GIF providers
+        if any(dom in low_content for dom in GIF_DOMAINS):
+            return True, "GIF Animation Link Intercepted"
+
+        # 5. Direct GIF file extensions
+        if any(ext in low_content for ext in GIF_EXTENSIONS):
+            return True, "GIF File Link Intercepted"
+
+        # 6. Unauthorized external links
+        if any(x in low_content for x in ["http://", "https://", "discord.gg/"]):
+            return True, "Unauthorized External Linking"
+
+        # 7. Mass mentions
+        if len(message.mentions) > 1:
+            return True, "Mass Mention Suppression"
+
+        # 8. Emojis
+        import re
+        custom_emoji_pattern = re.compile(r'<a?:[a-zA-Z0-9_]+:[0-9]+>')
+        unicode_emoji_pattern = re.compile(r'[\u2600-\u27BF]|[\U0001F000-\U0001FAFF]')
+        if custom_emoji_pattern.search(message.content) or unicode_emoji_pattern.search(message.content):
+            return True, "Emoji Transmission Blocked"
+
+        return False, ""
+
+    async def _handle_message_interception(self, message: discord.Message) -> bool:
+        if message.author.bot or not message.guild: return False
+        if message.author.id == message.guild.owner_id: return False
+
+        key = f"containment:{message.guild.id}:{message.author.id}"
+        contained = await self._safe_rget(key)
+        if not contained.get("active"):
+            self._last_channel_speaker[message.channel.id] = message.author.id
+            return False
+
+        now = time.time()
+        pair = (message.guild.id, message.author.id)
+
+        # Phase 1: Content Violations (GIFs, Media, Links, Mentions, Emojis)
+        is_violation, violation_reason = self._detect_violation(message)
+        if is_violation:
+            try:
+                await message.delete()
+            except Exception:
+                pass
+
+            warn_key = (message.channel.id, message.author.id)
+            if (now - self._last_warning_time.get(warn_key, 0.0)) > 3.5:
+                self._last_warning_time[warn_key] = now
+                try:
+                    report = discord.Embed(
+                        title="⌬ 𝒞ℴ𝓃𝓉𝒶𝒾𝓃𝓂ℯ𝓃𝓉 𝒫𝓇ℴ𝓉ℴ𝒸ℴ𝓁 𝒯𝓇𝒾ℊℊℯ𝓇ℯ𝒹",
+                        description=f"Action intercepted from {message.author.mention}.\n**Violation:** `{violation_reason}`",
+                        color=0xE67E22
+                    )
+                    report.set_footer(text="Hyacine Sentinel Enforcement")
+                    await self._send_embed(message.channel, report, fallback_text=f"{message.author.mention}, action intercepted: **{violation_reason}**")
+                except Exception:
+                    pass
+            return True
+
+        # Phase 2: Anti-Spam (Continuous Rate Cooldown & Consecutive Flood)
+        last_msg_time = self._last_user_message_time.get(pair, 0.0)
+        time_since_last = now - last_msg_time
+        is_spam = False
+        spam_reason = ""
+
+        if time_since_last < 5.0:
+            is_spam = True
+            spam_reason = "Continuous Message Spam Prohibited (Cool-down Active)"
+        elif self._last_channel_speaker.get(message.channel.id) == message.author.id and time_since_last < 10.0:
+            is_spam = True
+            spam_reason = "Continuous Message Spam Prohibited (Consecutive Messages Blocked)"
+
+        if is_spam:
+            try:
+                await message.delete()
+            except Exception:
+                pass
+
+            warn_key = (message.channel.id, message.author.id)
+            if (now - self._last_warning_time.get(warn_key, 0.0)) > 3.5:
+                self._last_warning_time[warn_key] = now
+                try:
+                    report = discord.Embed(
+                        title="⌬ 𝒞ℴ𝓃𝓉𝒶𝒾𝓃𝓂ℯ𝓃𝓉 𝒫𝓇ℴ𝓉ℴ𝒸ℴ𝓁 𝒯𝓇𝒾ℊℊℯ𝓇ℯ𝒹",
+                        description=f"Action intercepted from {message.author.mention}.\n**Violation:** `{spam_reason}`",
+                        color=0xE67E22
+                    )
+                    report.set_footer(text="Hyacine Sentinel Enforcement")
+                    await self._send_embed(message.channel, report, fallback_text=f"{message.author.mention}, action intercepted: **{spam_reason}**")
+                except Exception:
+                    pass
+            return True
+
+        self._last_user_message_time[pair] = now
+        self._last_channel_speaker[message.channel.id] = message.author.id
+        return False
 
     async def _safe_rget(self, key):
         return await rget_json(self.bot, key) or {}
@@ -118,67 +258,11 @@ class InfrastructureEngine(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        if message.author.bot or not message.guild: return
-        if message.author.id == message.guild.owner_id: return
+        await self._handle_message_interception(message)
 
-        key = f"containment:{message.guild.id}:{message.author.id}"
-        contained = await self._safe_rget(key)
-        if not contained.get("active"):
-            self._last_channel_speaker[message.channel.id] = message.author.id
-            return
-
-        now = time.time()
-        pair = (message.guild.id, message.author.id)
-        should_delete = False
-        violation = ""
-
-        # 1. Continuous Message Spam Prevention
-        last_msg_time = self._last_user_message_time.get(pair, 0.0)
-        time_since_last = now - last_msg_time
-
-        if time_since_last < 5.0:
-            should_delete = True
-            violation = "Continuous Message Spam Prohibited (Cool-down Active)"
-        elif self._last_channel_speaker.get(message.channel.id) == message.author.id and time_since_last < 10.0:
-            should_delete = True
-            violation = "Continuous Message Spam Prohibited (Consecutive Messages Blocked)"
-        else:
-            # 2. Content Interception Checks
-            low_content = message.content.lower()
-            if any(x in low_content for x in ["http://", "https://", "discord.gg/"]):
-                should_delete, violation = True, "Unauthorized External Linking"
-            elif message.attachments:
-                should_delete, violation = True, "Media Payload Intercepted"
-            elif len(message.mentions) > 1:
-                should_delete, violation = True, "Mass Mention Suppression"
-            elif message.stickers:
-                should_delete, violation = True, "Sticker Content Intercepted"
-            else:
-                import re
-                # Match custom Discord emojis (<:name:id> or <a:name:id>) or Unicode emojis
-                custom_emoji_pattern = re.compile(r'<a?:[a-zA-Z0-9_]+:[0-9]+>')
-                unicode_emoji_pattern = re.compile(r'[\u2600-\u27BF]|[\U0001F000-\U0001FAFF]')
-                if custom_emoji_pattern.search(message.content) or unicode_emoji_pattern.search(message.content):
-                    should_delete, violation = True, "Emoji Transmission Blocked"
-
-        if should_delete:
-            try:
-                await message.delete()
-            except: pass
-            
-            # Robust Throttled Reporting: prevent bot alert floods
-            warn_key = (message.channel.id, message.author.id)
-            last_warn = self._last_warning_time.get(warn_key, 0.0)
-            if (now - last_warn) > 4.0:
-                self._last_warning_time[warn_key] = now
-                try:
-                    report = discord.Embed(title="⌬ 𝒞ℴ𝓃𝓉𝒶𝒾𝓃𝓂ℯ𝓃𝓉 𝒫𝓇ℴ𝓉ℴ𝒸ℴ𝓁 𝒯𝓇𝒾ℊℊℯ𝓇ℯ𝒹", description=f"Action intercepted from {message.author.mention}.\n**Violation:** `{violation}`", color=0xE67E22)
-                    report.set_footer(text="Hyacine Sentinel Enforcement")
-                    await self._send_embed(message.channel, report, fallback_text=f"{message.author.mention}, action intercepted: **{violation}**")
-                except: pass
-        else:
-            self._last_user_message_time[pair] = now
-            self._last_channel_speaker[message.channel.id] = message.author.id
+    @commands.Cog.listener()
+    async def on_message_edit(self, before: discord.Message, after: discord.Message):
+        await self._handle_message_interception(after)
 
 async def setup(bot):
     if "InfrastructureEngine" not in bot.cogs:
